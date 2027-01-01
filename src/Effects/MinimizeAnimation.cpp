@@ -23,6 +23,9 @@
 #include <CZ/skia/core/SkPaint.h>
 #include <CZ/skia/core/SkSamplingOptions.h>
 #include <CZ/skia/core/SkBlendMode.h>
+#include <CZ/skia/core/SkPath.h>
+#include <CZ/skia/core/SkShader.h>
+#include <CZ/skia/core/SkTileMode.h>
 #include <functional>
 #include <algorithm>
 #include <cmath>
@@ -518,20 +521,28 @@ bool MinimizeAnimation::bake(Output &output) noexcept
 // genie.js: layoutStrips(g, strips, p) — exact homography per slice.
 // Each slice of the source snapshot is projected onto its true trapezoid (skewed side edges,
 // continuous shared corners), matching macos-genie's projective mesh visually and mathematically.
+// genie.js: layoutStrips(g, strips, p) — exact homography per slice.
+// macos-genie maps each full-window clone slice with M = fromF * H * pre (projective 3x3).
+// Skia's drawImageRect() does NOT apply perspective transforms (it silently degrades to
+// affine/rect drawing), so we draw each slice's true funnel trapezoid with drawPath() and
+// attach an image shader whose localMatrix is the exact same 3x3 matrix M. That gives
+// perspective-correct texture sampling and continuous slanted funnel walls.
 void MinimizeAnimation::drawFrame(SkCanvas &canvas, const SkSize &) noexcept
 {
     if (!m_skImage || !m_baked)
         return;
 
-    const SkRect &dock { m_lastDock };
     const double p { m_p };
-    const FunnelGeom g { buildFunnel(m_side, m_fullRect, dock) };
+    // Funnel shape is locked to the dock rect at bake time for a stable funnel curve target
+    // (genie.js geom is static for the whole run; m_fullRect is also the snapshot rect).
+    const FunnelGeom g { buildFunnel(m_side, m_fullRect, m_lastDock) };
 
     const double Ws { g.wa1 - g.wa0 };
     const double Bs { (g.wb1 - g.wb0) / StripCount };
-    if (Ws <= 0.0 || Bs <= 0.0)
+    if (Ws <= 0.0 || Bs <= 0.0 || m_fullRect.width() <= 0.f || m_fullRect.height() <= 0.f)
         return;
 
+    // genie.js layoutStrips():
     const double sLead { Smooth(Clampd(p / LeadFrac, 0.0, 1.0)) };
     const double sTrail { Smooth(Clampd((p - TrailFrac) / (1.0 - TrailFrac), 0.0, 1.0)) };
     const double bLead { Lerpd(g.wb1, g.bEnd, sLead) };
@@ -552,20 +563,18 @@ void MinimizeAnimation::drawFrame(SkCanvas &canvas, const SkSize &) noexcept
     const SkScalar oy { m_fullRect.top() - m_canvasRect.top() };
     const SkScalar W { m_fullRect.width() };
     const SkScalar H { m_fullRect.height() };
-    const SkRect srcPixels { SkRect::MakeIWH(m_skImage->width(), m_skImage->height()) };
-    const SkRect dstLocal { SkRect::MakeXYWH(0.f, 0.f, W, H) };
-
-    SkPaint paint;
-    paint.setAntiAlias(true);
-    paint.setBlendMode(SkBlendMode::kSrcOver);
+    const SkScalar imgW { SkScalar(m_skImage->width()) };
+    const SkScalar imgH { SkScalar(m_skImage->height()) };
     const SkSamplingOptions sampling { SkFilterMode::kLinear, SkMipmapMode::kNone };
+
+    // T(ox, oy) in row-major 3x3 form (applied after M via Mul3).
+    const double Toff[9] { 1.0, 0.0, ox,  0.0, 1.0, oy,  0.0, 0.0, 1.0 };
 
     for (int i = 0; i < StripCount; ++i)
     {
         const double v0 { double(i) / StripCount };
         const double v1 { double(i + 1) / StripCount };
         const double sb0 { g.wb0 + double(i) * Bs };
-        const double sb1 { sb0 + Bs };
         const double b0 { Lerpd(bTrail, bLead, v0) };
         const double b1 { Lerpd(bTrail, bLead, v1) };
 
@@ -573,11 +582,10 @@ void MinimizeAnimation::drawFrame(SkCanvas &canvas, const SkSize &) noexcept
         widthAt(b0, aL0, aR0);
         widthAt(b1, aL1, aR1);
 
-        // Homography in normalized slice coords (u, v) -> funnel coords (genie.js exact formula).
+        // genie.js exact homography: H in normalized slice coords, then pre = norm * toF, M = fromF * H * pre.
         const double w0 { std::max(aR0 - aL0, 0.01) };
         const double w1 { std::max(aR1 - aL1, 0.01) };
         const double h { w0 / w1 - 1.0 };
-
         const double Hm[9] {
             w0, aL1 * (1.0 + h) - aL0, aL0,
             0.0, b1 * (1.0 + h) - b0, b0,
@@ -594,25 +602,70 @@ void MinimizeAnimation::drawFrame(SkCanvas &canvas, const SkSize &) noexcept
         Mul3(MH, Hm, pre);
         Mul3(M, fromF, MH);
 
-        const SkScalar mv[9] {
-            SkScalar(M[0]), SkScalar(M[1]), SkScalar(M[2]),
-            SkScalar(M[3]), SkScalar(M[4]), SkScalar(M[5]),
-            SkScalar(M[6]), SkScalar(M[7]), SkScalar(M[8])
+        // Canvas-local transform of window-local slice coords: TM = T(ox, oy) * M.
+        double ToffM[9] ;
+        Mul3(ToffM, Toff, M);
+
+        // Source slice rect in window-local coordinates; 1px neighbour overlap as in genie.js
+        // (clip uses sb1 + 1 while pre keeps Bs — identical to genie.js lines 73-86).
+        const SkRect srcRect { funnelRectToLocal(g, g.wa0, g.wa1, sb0,
+                                                 sb0 + Bs + (i < StripCount - 1 ? 1.0 : 0.0)) };
+        const SkPoint srcPts[4] {
+            { srcRect.left(),  srcRect.top()    },
+            { srcRect.right(), srcRect.top()    },
+            { srcRect.right(), srcRect.bottom() },
+            { srcRect.left(),  srcRect.bottom() }
         };
-        SkMatrix skm;
-        skm.set9(mv);
 
-        // Source clip rect in window-local coordinates; neighbours overlap by 1px like macos-genie
-        // (overlapped region paints the exact same source pixels, so no seams and no AA dark lines).
-        const SkRect clipLocal { funnelRectToLocal(g, g.wa0, g.wa1, sb0,
-                                                   sb1 + (i < StripCount - 1 ? 1.0 : 0.0)) };
+        const SkScalar tmv[9] {
+            SkScalar(ToffM[0]), SkScalar(ToffM[1]), SkScalar(ToffM[2]),
+            SkScalar(ToffM[3]), SkScalar(ToffM[4]), SkScalar(ToffM[5]),
+            SkScalar(ToffM[6]), SkScalar(ToffM[7]), SkScalar(ToffM[8])
+        };
+        SkMatrix tm;
+        tm.set9(tmv);
 
-        canvas.save();
-        canvas.translate(ox, oy);
-        canvas.concat(skm);
-        canvas.clipRect(clipLocal, SkClipOp::kIntersect, false);
-        canvas.drawImageRect(m_skImage, srcPixels, dstLocal, sampling, &paint, SkCanvas::kFast_SrcRectConstraint);
-        canvas.restore();
+        SkPoint dstPts[4];
+        tm.mapPoints(dstPts, srcPts, 4);
+
+        SkPath quad;
+        quad.moveTo(dstPts[0].fX, dstPts[0].fY);
+        for (int k = 1; k < 4; ++k)
+            quad.lineTo(dstPts[k].fX, dstPts[k].fY);
+        quad.close();
+
+        // Texture matrix mapping image pixels -> canvas local coords:
+        //   (px, py) -> window-logical (px*W/imgW, py*H/imgH) -> T(ox,oy) * M
+        const double Sscale[9] {
+            W / imgW, 0.0, 0.0,
+            0.0, H / imgH, 0.0,
+            0.0, 0.0, 1.0
+        };
+        double L[9];
+        Mul3(L, ToffM, Sscale);
+        const SkScalar lv[9] {
+            SkScalar(L[0]), SkScalar(L[1]), SkScalar(L[2]),
+            SkScalar(L[3]), SkScalar(L[4]), SkScalar(L[5]),
+            SkScalar(L[6]), SkScalar(L[7]), SkScalar(L[8])
+        };
+        SkMatrix localM;
+        localM.set9(lv);
+
+        sk_sp<SkShader> shader { m_skImage->makeShader(SkTileMode::kClamp, SkTileMode::kClamp, sampling, &localM) };
+        if (!shader)
+            continue;
+
+        SkPaint paint;
+        paint.setAntiAlias(true);
+        paint.setShader(shader);
+        paint.setBlendMode(SkBlendMode::kSrcOver);
+        // Thin overlapping stroke seals AA seams between adjacent trapezoids; the stroke pixels
+        // sample the exact same continuous image texture through localM.
+        paint.setStyle(SkPaint::kStrokeAndFill_Style);
+        paint.setStrokeWidth(0.75f);
+        paint.setStrokeJoin(SkPaint::kRound_Join);
+
+        canvas.drawPath(quad, paint);
     }
 }
 
@@ -621,8 +674,7 @@ void MinimizeAnimation::update(Float64 t) noexcept
     if (!m_baked || !m_canvas)
         return;
 
-    m_lastDock = dockRect();
-
+    // genie.js geometry is static for the run (computed once from the icon rect at start).
     // Timeline progress mode EASE_IN_OUT_SINE, then layout(p) gets u (minimize) or 1 - u (reverse).
     const double u { EaseInOutSine(Clampd(t, 0.0, 1.0)) };
     const double p { m_minimizing ? u : (1.0 - u) };
