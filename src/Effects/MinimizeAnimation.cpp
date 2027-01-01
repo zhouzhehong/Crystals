@@ -195,7 +195,7 @@ void MinimizeAnimation::StartFrom(LToplevelRole &toplevel, const SkRect &source)
 bool MinimizeAnimation::HidesSurface(const LSurface *surface) noexcept
 {
     for (const auto &a : Animations())
-        if (!a->m_minimizing && !a->m_finished && a->m_surface == surface)
+        if (a->m_toplevel && !a->m_minimizing && !a->m_finished && a->m_surface == surface)
             return true;
 
     return false;
@@ -283,6 +283,14 @@ MinimizeAnimation::~MinimizeAnimation()
 
     m_skImage.reset();
     m_image.reset();
+
+    if (!m_minimizing && m_toplevel && m_surface)
+    {
+        auto *surf { static_cast<Surface*>(m_surface) };
+        surf->view.syncVisibility();
+        if (m_toplevel->surface())
+            m_toplevel->surface()->requestNextFrame(false);
+    }
 }
 
 SkRect MinimizeAnimation::windowRect() const noexcept
