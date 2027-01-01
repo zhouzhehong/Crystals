@@ -6,15 +6,19 @@
 #include <Core/CZLinearAnimation.h>
 #include <Core/CZWeak.h>
 #include <Core/CZObject.h>
+#include <vector>
+#include <memory>
 
 class Output;
 
 /**
- * @brief Minimize / unminimize animation of a toplevel.
+ * @brief Minimize / unminimize animation of a toplevel ("Genie" funnel effect).
  *
- * The toplevel (with its subsurfaces and decorations, shadow included) is baked into an image using
- * an auxiliary AKScene. That image is then shown by an AKImage node that moves and shrinks from the
- * window to the spot where it's docked (or grows back from it when unminimizing) and fades out (in).
+ * The toplevel (with its subsurfaces, decorations and shadow) is baked into a single image using
+ * an auxiliary AKScene (same snapshot pipeline as before). That image is then shown by 128
+ * slice AKImage nodes sharing the image (each sampling its own customSrcRect slice), positioned
+ * every frame with the funnel geometry of macos-genie (https://github.com/SekiroKenjii/macos-genie,
+ * geometry.js and genie.js defaults).
  *
  * The spot is the rect set by a taskbar/dock through wlr-foreign-toplevel-management
  * (set_rectangle), read every frame so the dock may still be moving/growing its item. With a dock
@@ -53,6 +57,20 @@ private:
     SkRect windowRect() const noexcept;
     SkRect dockRect() const noexcept;
 
+    // Funnel geometry in window-local coordinates (macos-genie geometry.js).
+    struct FunnelGeom
+    {
+        int side { 0 }; // Side: BOTTOM=0, TOP=1, RIGHT=2, LEFT=3
+        double wa0 { 0 }, wa1 { 0 }, wb0 { 0 }, wb1 { 0 };
+        double ia0 { 0 }, ia1 { 0 }, ib { 0 };
+        double funnelDepth { 1 }, bEnd { 0 };
+        double c1 { 0 }, c2 { 0 };
+    };
+
+    static FunnelGeom buildFunnel(int side, const SkRect &win, const SkRect &icon) noexcept;
+    static SkRect funnelRectToLocal(const FunnelGeom &g, double a0, double a1, double b0, double b1) noexcept;
+    static int detectSide(const SkRect &win, const SkRect &icon) noexcept;
+
     CZWeak<LToplevelRole> m_toplevel;
     LSurface *m_surface;
     bool m_minimizing;
@@ -63,7 +81,11 @@ private:
     SkRect m_source {};     // Fixed rect used instead of the dock's (see StartFrom())
     const LOutput *m_dockOutput { nullptr }; // Where the cursor was when it started: that screen's dock
     SkIRect m_margins {};   // The decorations' shadow around the window in the image (LTRB)
-    AKImage m_node;
+
+    // Declared before m_anim so m_anim is destroyed first (stops callbacks before nodes die).
+    std::vector<std::unique_ptr<AKImage>> m_strips;
+    SkRect m_fullRect {};   // Screen rect of the whole snapshot image (window + shadow margins)
+    int m_side { 0 };       // Funnel direction locked at bake time (matches source slicing)
     CZLinearAnimation m_anim;
 };
 
