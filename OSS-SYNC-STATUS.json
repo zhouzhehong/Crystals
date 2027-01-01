@@ -1,0 +1,19 @@
+{
+  "component": "Crystals",
+  "status": "success",
+  "started_at_utc": "2027-01-01T10:18:27Z",
+  "files_verified": {
+    "src/Effects/MinimizeAnimation.h": "1b5e79705e28d6557eab18c148bebef7af690f2227dcad558732ff11a0a7673e",
+    "src/Effects/MinimizeAnimation.cpp": "c09620b2c0c8bb504b1d472d71a253d5c942d970cfa0d7c61a4da6762e0dd709"
+  },
+  "bundle_sha256_downloaded": "fc33e58d72db56da73059ad78f2909148a292431a65c64a0f30e96727bd7ba9e",
+  "inner_manifest_ok_files": 35,
+  "source_commit_sha": "1af31142cb7538a966839bf150d8a865edcb325e",
+  "cleanup_files": [
+    ".github/workflows/oss-cdn-probe.yml",
+    "OSS-SYNC-PROBE.md",
+    "oss-sync",
+    ".github/workflows/apply-cuarzo-012.yml"
+  ],
+  "finished_at_utc": "2027-01-01T10:18:29Z"
+}
