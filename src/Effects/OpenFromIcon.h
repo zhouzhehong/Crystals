@@ -3,14 +3,15 @@
 
 #include <Core/Types.h>
 #include <string>
+#include <cstddef>
+#include <CZ/skia/core/SkRect.h>
 
 /**
- * @brief Windows Desk opens from a desktop icon grow out of that icon.
+ * @brief Tracks windows Desk is about to open from a desktop icon.
  *
- * Right before mapping such a window, Desk calls OpenFromIcon on the session bus (see ShellBus)
- * with its title and the icon's rect, and waits for the reply: when the window maps, Crystals
- * already knows. The first Desk window mapped with that title then grows from the icon like when
- * it's unminimized (see MinimizeAnimation::StartFrom()). Every other window is shown right away.
+ * Desk announces the icon before mapping the window (ShellBus OpenFromIcon), and sends IconOpenEffect
+ * for the compositor's native 200 ms icon flash. The window itself opens normally (no funnel, no
+ * window scaling); the genie funnel is reserved for the Dock only.
  */
 class OpenFromIcon
 {
@@ -23,6 +24,10 @@ public:
 
     /// A toplevel was mapped for the first time: grows from its icon if Desk announced it.
     static void WindowMapped(LToplevelRole &toplevel) noexcept;
+
+    /// System-native icon open flash: draws the icon itself at 1x -> 4.5x (OutCubic) over 200 ms
+    /// with (1 - t)^3 fade-out in the compositor. Window visibility is never touched.
+    static void StartSystemFlash(const SkRect &icon, const void *pngData, size_t pngSize) noexcept;
 
     static void Clear() noexcept;
 };

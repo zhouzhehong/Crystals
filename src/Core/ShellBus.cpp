@@ -209,10 +209,30 @@ static int CloseTabGroupMethod(sd_bus_message *m, void *, sd_bus_error *error)
     return sd_bus_reply_method_return(m, "");
 }
 
+static int IconOpenEffectMethod(sd_bus_message *m, void *, sd_bus_error *error)
+{
+    Int32 x, y, w, h;
+
+    if (const int r { sd_bus_message_read(m, "iiii", &x, &y, &w, &h) }; r < 0)
+        return r;
+
+    const void *bytes { nullptr };
+    size_t n { 0 };
+    if (const int r { sd_bus_message_read_array(m, 'y', &bytes, &n) }; r < 0)
+        return r;
+
+    if (!SentByDesk(m))
+        return sd_bus_error_set(error, SD_BUS_ERROR_ACCESS_DENIED, "Only Desk can request the icon open effect");
+
+    OpenFromIcon::StartSystemFlash(SkRect::MakeXYWH(x, y, w, h), bytes, n);
+    return sd_bus_reply_method_return(m, "");
+}
+
 static const sd_bus_vtable CrystalsVTable[]
 {
     SD_BUS_VTABLE_START(0),
     SD_BUS_METHOD("OpenFromIcon", "siiii", "", OpenFromIconMethod, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD("IconOpenEffect", "iiiiay", "", IconOpenEffectMethod, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_METHOD("AppProcess", "s", "u", AppProcessMethod, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_METHOD("Apps", "", "a(sub)", AppsMethod, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_METHOD("PlayInterfaceSound", "s", "", PlayInterfaceSoundMethod, SD_BUS_VTABLE_UNPRIVILEGED),
